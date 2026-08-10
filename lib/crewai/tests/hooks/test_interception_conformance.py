@@ -110,9 +110,6 @@ class TestFlowExecutionBoundaries:
         assert seen == {"seed": 42}
 
     def test_input_hook_rewrite_lands_in_flow_state(self):
-        # Pins the post-hook state merge: rewrites (e.g. trigger-payload
-        # injection) must reach flow state even though identity/restore
-        # read the pre-hook inputs.
         @on(InterceptionPoint.INPUT)
         def inject(ctx):
             return {**(ctx.payload or {}), "injected": "by-hook"}
@@ -405,8 +402,7 @@ class TestFlowLifecycleEventOrdering:
         assert lifecycle == ["flow_started", "flow_failed"]
 
     def test_started_handlers_see_the_pinned_state_id(self):
-        # Listeners key execution records off flow_id at emission time, so
-        # the id stamped from inputs must land before the started event.
+        # Listeners key execution records off flow_id at emission time.
         seen_ids: list[str] = []
         pinned_id = "0b8ee866-77b3-4dc6-9de4-90a92cbc9fcf"
 

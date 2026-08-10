@@ -2280,8 +2280,7 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
             get_env_context()
 
             # Hooks dispatch after FlowStartedEvent so an abort at
-            # EXECUTION_START (e.g. a policy deny) is observable as
-            # started -> failed rather than an execution that never existed.
+            # EXECUTION_START surfaces as started -> failed.
             # ``inputs`` aliases the same object as ``payload`` (not a fresh
             # ``{}`` from ``or``) so in-place edits survive read-back.
             start_ctx = ExecutionStartContext(
@@ -2306,9 +2305,8 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
             # hooks carried the pre-hook inputs).
             flow_inputs_token = attach(baggage.set_baggage("flow_inputs", inputs or {}))
 
-            # Merge non-id inputs into state only after the hooks so payload
-            # rewrites (e.g. trigger injection) land; the id stamping and
-            # persistence restore above intentionally read the pre-hook inputs.
+            # Post-hook merge: payload rewrites land in state; id stamping and
+            # restore above intentionally read the pre-hook inputs.
             if inputs:
                 filtered_inputs = {k: v for k, v in inputs.items() if k != "id"}
                 if filtered_inputs:
