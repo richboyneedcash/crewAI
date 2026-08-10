@@ -120,6 +120,12 @@ def add_defaults(ctx):
 Rewritten inputs flow into task interpolation, so the run behaves as if it was
 kicked off with the modified dict.
 
+Prefer `INPUT` for rewriting; treat `EXECUTION_START` as the gate for
+allow/deny decisions. Payload rewrites at `EXECUTION_START` are still honored —
+on crews they additionally feed the `before_kickoff` callbacks — but on flows
+they land exactly like an `INPUT` rewrite, so the dedicated point keeps intent
+clear.
+
 ### Output Sanitization
 
 ```python
@@ -156,9 +162,10 @@ def report_outcome(ctx):
 ```
 
 Two caveats: `EXECUTION_END` does not fire when `EXECUTION_START` never
-dispatched (an abort at start counts as the execution never beginning), and
-raising `HookAborted` from a failure-path `EXECUTION_END` dispatch is ignored —
-there is nothing left to abort, and the original error wins.
+dispatched (an abort at start means the boundary never opened, so there is no
+end to pair), and raising `HookAborted` from a failure-path `EXECUTION_END`
+dispatch is ignored — there is nothing left to abort, and the original error
+wins.
 
 ## Ordering
 
@@ -167,6 +174,20 @@ For a crew run the boundary order is:
 ```
 EXECUTION_START → before_kickoff callbacks → INPUT → tasks execute → OUTPUT → EXECUTION_END
 ```
+
+For a flow run, lifecycle events frame the boundary hooks:
+
+```
+FlowStartedEvent → EXECUTION_START → INPUT → flow methods execute → OUTPUT → EXECUTION_END → FlowFinishedEvent
+```
+
+`FlowStartedEvent` is emitted before the boundary hooks dispatch, so an abort
+at `EXECUTION_START` (a policy deny, for example) is observable as a
+started → failed execution rather than one that never existed. Flow identity is
+also resolved before the hooks: the state id stamped from `inputs["id"]` and
+any persistence restore read the pre-hook inputs, so rewriting `id` inside a
+boundary hook does not redirect restoration. Every other input rewrite lands in
+flow state after the hooks run.
 
 Hooks at the same point run in registration order, global hooks first, then
 crew-scoped hooks. Telemetry (`HookDispatchedEvent`) is emitted per dispatch.

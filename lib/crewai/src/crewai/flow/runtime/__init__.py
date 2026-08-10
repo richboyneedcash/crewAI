@@ -2054,9 +2054,9 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
         """Start the flow execution asynchronously.
 
         This method performs state restoration (if an 'id' is provided and persistence is available)
-        and updates the flow state with any additional inputs. It then emits the FlowStartedEvent,
-        logs the flow startup, and executes all start methods. Once completed, it emits the
-        FlowFinishedEvent and returns the final output.
+        and emits the FlowStartedEvent. It then dispatches the execution interception hooks,
+        updates the flow state with any additional inputs, and executes all start methods.
+        Once completed, it emits the FlowFinishedEvent and returns the final output.
 
         Args:
             inputs: Optional dictionary containing input values and/or a state ID for restoration.
@@ -2131,10 +2131,9 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
         # EXECUTION_START/EXECUTION_END dispatch independently.
         execution_start_dispatched = False
         execution_end_dispatched = False
-        # Guards the failure event: everything between here and the
-        # ``flow_started`` emission below (hooks, input handling, state
-        # restore) can raise, and a ``flow_failed`` with no opener would pop
-        # an unrelated scope.
+        # Guards the failure event: input handling and state restore below
+        # run before the ``flow_started`` emission and can raise; a
+        # ``flow_failed`` with no opener would pop an unrelated scope.
         flow_scope_open = False
 
         try:
@@ -2145,30 +2144,6 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
                 OutputContext,
             )
             from crewai.hooks.dispatch import InterceptionPoint, dispatch
-
-            # ``inputs`` aliases the same object as ``payload`` (not a fresh
-            # ``{}`` from ``or``) so in-place edits survive read-back.
-            start_ctx = ExecutionStartContext(
-                flow=self,
-                inputs=inputs if inputs is not None else {},
-                payload=inputs,
-            )
-            dispatch(InterceptionPoint.EXECUTION_START, start_ctx)
-            execution_start_dispatched = True
-            inputs = start_ctx.payload
-
-            input_ctx = InputContext(
-                flow=self,
-                inputs=inputs if inputs is not None else {},
-                payload=inputs,
-            )
-            dispatch(InterceptionPoint.INPUT, input_ctx)
-            inputs = input_ctx.payload
-
-            # Publish the resolved inputs so trigger-payload injection and other
-            # baggage readers observe hook rewrites (the baggage set before the
-            # hooks carried the pre-hook inputs).
-            flow_inputs_token = attach(baggage.set_baggage("flow_inputs", inputs or {}))
 
             # Reset flow state for fresh execution unless restoring from persistence
             is_restoring = (
@@ -2254,11 +2229,6 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
                             f"No flow state found for UUID: {restore_uuid}", color="red"
                         )
 
-                # Update state with any additional inputs (ignoring the 'id' key)
-                filtered_inputs = {k: v for k, v in inputs.items() if k != "id"}
-                if filtered_inputs:
-                    self._initialize_state(filtered_inputs)
-
             defer_trace_finalization = self._should_defer_trace_finalization()
             deferred_started_event_id = self._deferred_flow_started_event_id
             should_emit_flow_started = not (
@@ -2308,6 +2278,41 @@ class Flow(BaseModel, Generic[T], metaclass=FlowMeta):
             # After FlowStarted: env events must not pre-empt trace batch init
             # with implicit "crew" execution_type.
             get_env_context()
+
+            # Hooks dispatch after FlowStartedEvent so an abort at
+            # EXECUTION_START (e.g. a policy deny) is observable as
+            # started -> failed rather than an execution that never existed.
+            # ``inputs`` aliases the same object as ``payload`` (not a fresh
+            # ``{}`` from ``or``) so in-place edits survive read-back.
+            start_ctx = ExecutionStartContext(
+                flow=self,
+                inputs=inputs if inputs is not None else {},
+                payload=inputs,
+            )
+            dispatch(InterceptionPoint.EXECUTION_START, start_ctx)
+            execution_start_dispatched = True
+            inputs = start_ctx.payload
+
+            input_ctx = InputContext(
+                flow=self,
+                inputs=inputs if inputs is not None else {},
+                payload=inputs,
+            )
+            dispatch(InterceptionPoint.INPUT, input_ctx)
+            inputs = input_ctx.payload
+
+            # Publish the resolved inputs so trigger-payload injection and other
+            # baggage readers observe hook rewrites (the baggage set before the
+            # hooks carried the pre-hook inputs).
+            flow_inputs_token = attach(baggage.set_baggage("flow_inputs", inputs or {}))
+
+            # Merge non-id inputs into state only after the hooks so payload
+            # rewrites (e.g. trigger injection) land; the id stamping and
+            # persistence restore above intentionally read the pre-hook inputs.
+            if inputs:
+                filtered_inputs = {k: v for k, v in inputs.items() if k != "id"}
+                if filtered_inputs:
+                    self._initialize_state(filtered_inputs)
 
             if self._should_apply_pending_kickoff_context():
                 self._apply_pending_kickoff_context()
