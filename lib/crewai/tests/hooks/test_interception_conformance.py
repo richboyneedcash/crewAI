@@ -451,3 +451,54 @@ class TestFlowLifecycleEventOrdering:
 
         # One started per kickoff invocation: outer run + its nested kickoff.
         assert started == ["_ReentrantFailingFlow", "_ReentrantFailingFlow"]
+
+    def test_deferred_session_deny_at_execution_start_keeps_session_open(self):
+        started: list[FlowStartedEvent] = []
+        failed: list[FlowFailedEvent] = []
+        finished: list[FlowFinishedEvent] = []
+
+        class _DeferredFlow(Flow):
+            defer_trace_finalization = True
+
+            @start()
+            def begin(self):
+                return "turn-result"
+
+        with crewai_event_bus.scoped_handlers():
+
+            @crewai_event_bus.on(FlowStartedEvent)
+            def on_started(_source, event):
+                started.append(event)
+
+            @crewai_event_bus.on(FlowFailedEvent)
+            def on_failed(_source, event):
+                failed.append(event)
+
+            @crewai_event_bus.on(FlowFinishedEvent)
+            def on_finished(_source, event):
+                finished.append(event)
+
+            @on(InterceptionPoint.EXECUTION_START)
+            def block(ctx):
+                raise HookAborted(reason="denied")
+
+            flow = _DeferredFlow()
+            with pytest.raises(HookAborted):
+                flow.kickoff()
+            crewai_event_bus.flush()
+
+            # Deferred sessions suppress per-turn terminal events; the
+            # session stays open under the already-emitted started event.
+            assert len(started) == 1
+            assert failed == []
+            assert finished == []
+
+            clear_all()
+            assert flow.kickoff() == "turn-result"
+            flow.finalize_session_traces()
+            crewai_event_bus.flush()
+
+        assert len(started) == 1
+        assert failed == []
+        assert len(finished) == 1
+        assert finished[0].started_event_id == started[0].event_id
